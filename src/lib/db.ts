@@ -32,7 +32,10 @@ function normalizeAepClassificationData(raw: {
   };
 }
 
-let _pool: Pool | null = null;
+const dbRuntime = globalThis as typeof globalThis & {
+  jobBinhAnPool?: Pool;
+  jobBinhAnSchema?: Promise<void>;
+};
 
 type LocalDbShape = {
   employees: Employee[];
@@ -83,24 +86,24 @@ function getPool(): Pool {
   if (!hasDatabaseUrl()) {
     throw new Error("DATABASE_URL is not configured");
   }
-  if (!_pool) {
-    _pool = new Pool({
+  if (!dbRuntime.jobBinhAnPool) {
+    dbRuntime.jobBinhAnPool = new Pool({
       connectionString: process.env.DATABASE_URL,
       ssl: process.env.NODE_ENV === "production" ? { rejectUnauthorized: false } : undefined,
     });
   }
-  return _pool;
+  return dbRuntime.jobBinhAnPool;
 }
 
 // ─── Schema init ───────────────────────────────────────
-export async function initSchema(): Promise<void> {
-  if (!hasDatabaseUrl()) return;
+async function initializeSchema(): Promise<void> {
   const pool = getPool();
-  await pool.query(`CREATE TABLE IF NOT EXISTS employees (id TEXT PRIMARY KEY, name TEXT NOT NULL, balance DECIMAL DEFAULT 0)`);
-  await pool.query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS profile JSONB DEFAULT '{}'`);
-  await pool.query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true`);
-  await pool.query(`CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, data JSONB NOT NULL)`);
-  await pool.query(`
+  const statements: string[] = [];
+  statements.push(`CREATE TABLE IF NOT EXISTS employees (id TEXT PRIMARY KEY, name TEXT NOT NULL, balance DECIMAL DEFAULT 0)`);
+  statements.push(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS profile JSONB DEFAULT '{}'`);
+  statements.push(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true`);
+  statements.push(`CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, data JSONB NOT NULL)`);
+  statements.push(`
     CREATE TABLE IF NOT EXISTS manual_salary (
       id TEXT PRIMARY KEY,
       emp_id TEXT NOT NULL,
@@ -111,14 +114,14 @@ export async function initSchema(): Promise<void> {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
-  await pool.query(`
+  statements.push(`
     CREATE TABLE IF NOT EXISTS aep_classifications (
       month TEXT PRIMARY KEY,
       data JSONB NOT NULL DEFAULT '{"expenses":{},"salaryAssignments":{},"manualEntries":{}}',
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
-  await pool.query(`
+  statements.push(`
     CREATE TABLE IF NOT EXISTS aep_classification_history (
       id BIGSERIAL PRIMARY KEY,
       month TEXT NOT NULL,
@@ -127,15 +130,15 @@ export async function initSchema(): Promise<void> {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_aep_classification_history_month_created_at ON aep_classification_history (month, created_at DESC)`);
-  await pool.query(`
+  statements.push(`CREATE INDEX IF NOT EXISTS idx_aep_classification_history_month_created_at ON aep_classification_history (month, created_at DESC)`);
+  statements.push(`
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       data JSONB NOT NULL DEFAULT '{}',
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
-  await pool.query(`
+  statements.push(`
     CREATE TABLE IF NOT EXISTS casso_transactions (
       transaction_id TEXT PRIMARY KEY,
       booking_date DATE NOT NULL,
@@ -150,16 +153,17 @@ export async function initSchema(): Promise<void> {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
-  await pool.query(`ALTER TABLE casso_transactions ADD COLUMN IF NOT EXISTS transaction_at TIMESTAMPTZ`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_casso_transactions_booking_date ON casso_transactions (booking_date)`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_casso_transactions_is_aep ON casso_transactions (is_aep, is_incoming)`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_casso_transactions_transaction_at ON casso_transactions (transaction_at)`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_casso_transactions_received_at ON casso_transactions (received_at)`);
-  await pool.query(`
+  statements.push(`ALTER TABLE casso_transactions ADD COLUMN IF NOT EXISTS transaction_at TIMESTAMPTZ`);
+  statements.push(`CREATE INDEX IF NOT EXISTS idx_casso_transactions_booking_date ON casso_transactions (booking_date)`);
+  statements.push(`CREATE INDEX IF NOT EXISTS idx_casso_transactions_is_aep ON casso_transactions (is_aep, is_incoming)`);
+  statements.push(`CREATE INDEX IF NOT EXISTS idx_casso_transactions_transaction_at ON casso_transactions (transaction_at)`);
+  statements.push(`CREATE INDEX IF NOT EXISTS idx_casso_transactions_received_at ON casso_transactions (received_at)`);
+  statements.push(`
     WITH raw_timestamps AS (
       SELECT
         transaction_id,
         COALESCE(
+          NULLIF(raw->>'transactionDateTime', ''),
           NULLIF(raw->>'transactionDate', ''),
           NULLIF(raw->>'when', ''),
           NULLIF(raw->>'createdAt', ''),
@@ -167,6 +171,7 @@ export async function initSchema(): Promise<void> {
           NULLIF(raw->>'date', '')
         ) AS raw_timestamp
       FROM casso_transactions
+      WHERE transaction_at IS NULL
     ),
     parsed_timestamps AS (
       SELECT
@@ -188,6 +193,20 @@ export async function initSchema(): Promise<void> {
       AND p.parsed_received_at IS NOT NULL
       AND c.transaction_at IS DISTINCT FROM p.parsed_received_at
   `);
+  await pool.query(statements.join(";\n"));
+}
+
+// A process-wide promise shares one migration across parallel API routes. Retry
+// after a failure; successful reads never run DDL or historical updates again.
+export async function initSchema(): Promise<void> {
+  if (!hasDatabaseUrl()) return;
+  if (!dbRuntime.jobBinhAnSchema) {
+    dbRuntime.jobBinhAnSchema = initializeSchema().catch((error) => {
+      delete dbRuntime.jobBinhAnSchema;
+      throw error;
+    });
+  }
+  return dbRuntime.jobBinhAnSchema;
 }
 
 // ─── Settings ───────────────────────────────────────────
@@ -465,51 +484,125 @@ export async function deleteManualEntry(id: string): Promise<boolean> {
 
 // ─── Casso Transactions ───────────────────────────────
 export async function upsertCassoTransactions(transactions: CassoTransactionRecord[]): Promise<number> {
-  if (transactions.length === 0) return 0;
-
-  const pool = getPool();
-  for (const transaction of transactions) {
-    await pool.query(
-      `INSERT INTO casso_transactions (
-        transaction_id,
-        booking_date,
-        amount,
-        is_incoming,
-        is_aep,
-        description,
-        counter_account_name,
-        transaction_at,
-        received_at,
-        raw,
-        updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, COALESCE($9::timestamptz, NOW()), $10, NOW())
-      ON CONFLICT (transaction_id) DO UPDATE SET
-        booking_date = EXCLUDED.booking_date,
-        amount = EXCLUDED.amount,
-        is_incoming = EXCLUDED.is_incoming,
-        is_aep = EXCLUDED.is_aep,
-        description = EXCLUDED.description,
-        counter_account_name = EXCLUDED.counter_account_name,
-        transaction_at = COALESCE($8::timestamptz, casso_transactions.transaction_at),
-        received_at = COALESCE($9::timestamptz, casso_transactions.received_at),
-        raw = EXCLUDED.raw,
-        updated_at = NOW()`,
-      [
-        transaction.transactionId,
-        transaction.bookingDate,
-        transaction.amount,
-        transaction.isIncoming,
-        transaction.isAep,
-        transaction.description,
-        transaction.counterAccountName,
-        transaction.transactionAt ?? null,
-        transaction.receivedAt ?? null,
-        JSON.stringify(transaction.raw),
-      ]
-    );
+  // Casso may replay a transaction or include it twice in one page. The primary
+  // key protects the ledger, and this map also prevents a PostgreSQL batch error.
+  const byId = new Map<string, CassoTransactionRecord>();
+  for (const tx of transactions) {
+    const previous = byId.get(tx.transactionId);
+    byId.set(tx.transactionId, {
+      ...tx,
+      transactionAt: tx.transactionAt ?? previous?.transactionAt,
+      receivedAt: tx.receivedAt ?? previous?.receivedAt,
+    });
   }
+  const unique = [...byId.values()];
+  if (unique.length === 0) return 0;
+  const payload = unique.map((transaction) => ({
+    transaction_id: transaction.transactionId,
+    booking_date: transaction.bookingDate,
+    amount: transaction.amount,
+    is_incoming: transaction.isIncoming,
+    is_aep: transaction.isAep,
+    description: transaction.description,
+    counter_account_name: transaction.counterAccountName,
+    transaction_at: transaction.transactionAt ?? null,
+    received_at: transaction.receivedAt ?? null,
+    raw: transaction.raw,
+  }));
+  await getPool().query(
+    `WITH input AS (
+      SELECT * FROM jsonb_to_recordset($1::jsonb) AS t(
+        transaction_id text, booking_date date, amount numeric,
+        is_incoming boolean, is_aep boolean, description text,
+        counter_account_name text, transaction_at timestamptz,
+        received_at timestamptz, raw jsonb
+      )
+    )
+    INSERT INTO casso_transactions (
+      transaction_id, booking_date, amount, is_incoming, is_aep,
+      description, counter_account_name, transaction_at, received_at, raw, updated_at
+    )
+    SELECT transaction_id, booking_date, amount, is_incoming, is_aep,
+      description, counter_account_name, transaction_at, COALESCE(received_at, NOW()), raw, NOW()
+    FROM input
+    ON CONFLICT (transaction_id) DO UPDATE SET
+      booking_date = EXCLUDED.booking_date,
+      amount = EXCLUDED.amount,
+      is_incoming = EXCLUDED.is_incoming,
+      is_aep = EXCLUDED.is_aep,
+      description = EXCLUDED.description,
+      counter_account_name = EXCLUDED.counter_account_name,
+      transaction_at = COALESCE(EXCLUDED.transaction_at, casso_transactions.transaction_at),
+      received_at = COALESCE(
+        (SELECT received_at FROM input WHERE transaction_id = EXCLUDED.transaction_id),
+        casso_transactions.received_at
+      ),
+      raw = EXCLUDED.raw,
+      updated_at = NOW()`,
+    [JSON.stringify(payload)]
+  );
+  // Saved means inserted OR updated, never a count of newly discovered income.
+  return unique.length;
+}
 
-  return transactions.length;
+export async function getCassoDataWatermark() {
+  const { rows } = await getPool().query(`
+    SELECT MAX(transaction_at) AS latest_transaction_at,
+           MAX(booking_date)::text AS latest_booking_date
+    FROM casso_transactions
+    WHERE is_incoming = TRUE AND is_aep = TRUE
+  `);
+  return {
+    latestTransactionAt: rows[0]?.latest_transaction_at?.toISOString() ?? null,
+    latestBookingDate: rows[0]?.latest_booking_date ?? null,
+  };
+}
+
+export async function verifyCassoTransactions(transactions: CassoTransactionRecord[]) {
+  let missing = 0;
+  let mismatches = 0;
+  const unique = [...new Map(transactions.map((tx) => [tx.transactionId, tx])).values()];
+  for (let offset = 0; offset < unique.length; offset += 500) {
+    const batch = unique.slice(offset, offset + 500);
+    const { rows } = await getPool().query(
+      `SELECT transaction_id, booking_date::text, amount::float8, is_incoming,
+              is_aep, description, counter_account_name, transaction_at
+       FROM casso_transactions WHERE transaction_id = ANY($1::text[])`,
+      [batch.map((tx) => tx.transactionId)]
+    );
+    const stored = new Map(rows.map((row) => [row.transaction_id, row]));
+    for (const tx of batch) {
+      const row = stored.get(tx.transactionId);
+      if (!row) { missing++; continue; }
+      if (row.booking_date !== tx.bookingDate || Number(row.amount) !== tx.amount ||
+          row.is_incoming !== tx.isIncoming || row.is_aep !== tx.isAep ||
+          row.description !== tx.description || row.counter_account_name !== tx.counterAccountName ||
+          (tx.transactionAt && new Date(row.transaction_at).getTime() !== new Date(tx.transactionAt).getTime())) {
+        mismatches++;
+      }
+    }
+  }
+  return { checked: unique.length, missing, mismatches, matched: missing === 0 && mismatches === 0 };
+}
+
+// Use a dedicated connection so the lock remains owned by this worker until
+// completion, including while rate limits are observed. It releases on a crash.
+export async function withCassoSyncLock<T>(work: () => Promise<T>): Promise<T | null> {
+  const client = await getPool().connect();
+  const lockId = 48628419;
+  let acquired = false;
+  try {
+    const { rows } = await client.query('SELECT pg_try_advisory_lock($1) AS acquired', [lockId]);
+    acquired = rows[0]?.acquired === true;
+    if (!acquired) return null;
+    return await work();
+  } finally {
+    try {
+      if (acquired) await client.query('SELECT pg_advisory_unlock($1)', [lockId]);
+    } finally {
+      client.release();
+    }
+  }
 }
 
 export async function getDailyAepRevenue(days = 30): Promise<Record<string, number>> {

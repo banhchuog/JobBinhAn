@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Job, Employee, ManualEntry, JobAssignment, EmployeeProfile } from "@/types";
 import {
   Briefcase, Users, PlusCircle, CheckCircle2, Clock,
@@ -74,6 +74,36 @@ type AepRevenueForecast = {
   week: AepForecastPeriod;
   month: AepForecastPeriod;
 };
+
+type CassoSyncStatus = {
+  running: boolean;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  fromDate: string | null;
+  toDate: string | null;
+  pages: number;
+  fetched: number;
+  saved: number;
+  skipped: number;
+  complete: boolean | null;
+  error: string | null;
+  httpStatus?: number;
+  lastCompleteRange?: { fromDate: string; toDate: string };
+  latestTransactionAt: string | null;
+  latestBookingDate: string | null;
+  lastWebhookAt: string | null;
+};
+
+function formatFinanceTimestamp(value: string) {
+  return new Date(value).toLocaleString("vi-VN", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
 
 const DIRECTOR_PASS = "123";
 
@@ -1401,6 +1431,14 @@ export default function Home() {
   } | null>(null);
   const [intradayAepLoading, setIntradayAepLoading] = useState(false);
   const [intradayAepError, setIntradayAepError] = useState<string | null>(null);
+  const [financeRefreshing, setFinanceRefreshing] = useState(false);
+  const [financeLastFetchedAt, setFinanceLastFetchedAt] = useState<string | null>(null);
+  const [financeRefreshError, setFinanceRefreshError] = useState(false);
+  const [cassoSyncStatus, setCassoSyncStatus] = useState<CassoSyncStatus | null>(null);
+  const [cassoStatusError, setCassoStatusError] = useState<string | null>(null);
+  const financeRefreshInFlight = useRef<Promise<void> | null>(null);
+  const financeInitialLoadStarted = useRef(false);
+  const financeRangeRequests = useRef({ daily: 0, weekly: 0, hourly: 0 });
   // AEP: dữ liệu đã chốt thủ công { expenses: {id: bool}, salaryAssignments: {assignmentId: bool}, manualEntries: {id: bool} }
   const [aepClassification, setAepClassification] = useState<AepClassificationState | null>(null);
   const [aepHistory, setAepHistory] = useState<AepHistoryEntry[]>([]);
@@ -1819,26 +1857,6 @@ export default function Home() {
   useEffect(() => {
     if (view !== "LOGIN") fetchAll();
   }, [view, fetchAll]);
-
-  // Tự load dữ liệu khi mở trang
-  useEffect(() => {
-    fetchThuChi();
-    fetchRevenue();
-    fetchDailyAepRevenue();
-    fetchWeeklyAepRevenue();
-    fetchAepRevenueForecast();
-    fetchHourlyAepRevenue();
-    fetchIntradayAepRevenue();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Tự load lại khi vào tab Finance nếu chưa có data
-  useEffect(() => {
-    if (directorTab === "finance" && !thuChiData && !thuChiLoading) {
-      fetchThuChi();
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [directorTab]);
 
   // Fetch AEP classification từ DB khi tháng thay đổi
   useEffect(() => {
@@ -3017,120 +3035,201 @@ export default function Home() {
   };
 
   // ─── Director: Fetch Revenue (anhemphim.vn) ──────────────
-  const fetchRevenue = async () => {
-    setRevenueLoading(true);
-    setRevenueError(null);
-    setRevenueDebug(null);
+  const fetchRevenue = useCallback(async (quiet = false) => {
+    if (!quiet) setRevenueLoading(true);
     try {
-      const res = await fetch("/api/revenue");
+      const res = await fetch("/api/revenue", { cache: "no-store", signal: AbortSignal.timeout(25000) });
       const data = await res.json();
       if (!res.ok) {
         setRevenueError(data.error || "Lỗi API doanh thu");
-        if (data.debug) setRevenueDebug(data.debug);
-        return;
+        setRevenueDebug(data.debug ?? null);
+        return false;
       }
       setRevenueData(data);
+      setRevenueError(null);
+      setRevenueDebug(null);
+      return true;
     } catch (err) {
       setRevenueError(err instanceof Error ? err.message : "Không lấy được dữ liệu doanh thu");
+      return false;
     } finally {
-      setRevenueLoading(false);
+      if (!quiet) setRevenueLoading(false);
     }
-  };
+  }, []);
 
-  const fetchDailyAepRevenue = async (days = dailyAepRevenueDays) => {
+  const fetchDailyAepRevenue = useCallback(async (days = dailyAepRevenueDays, quiet = false) => {
     const safeDays = Math.max(1, Math.min(365, Math.round(Number(days) || 30)));
-    setDailyAepRevenueLoading(true);
-    setDailyAepRevenueError(null);
+    const requestId = ++financeRangeRequests.current.daily;
+    if (!quiet) setDailyAepRevenueLoading(true);
     try {
-      const res = await fetch(`/api/revenue/daily?days=${safeDays}`);
+      const res = await fetch(`/api/revenue/daily?days=${safeDays}`, { cache: "no-store", signal: AbortSignal.timeout(25000) });
       const data = await res.json();
-      if (!res.ok) { setDailyAepRevenueError(data.error || "Lỗi API doanh thu ngày"); return; }
+      if (requestId !== financeRangeRequests.current.daily) return false;
+      if (!res.ok) { setDailyAepRevenueError(data.error || "Lỗi API doanh thu ngày"); return false; }
       setDailyAepRevenueData(data);
+      setDailyAepRevenueError(null);
+      return true;
     } catch {
-      setDailyAepRevenueError("Không lấy được dữ liệu doanh thu AEP theo ngày");
+      if (requestId === financeRangeRequests.current.daily) setDailyAepRevenueError("Không lấy được dữ liệu doanh thu AEP theo ngày");
+      return false;
     } finally {
-      setDailyAepRevenueLoading(false);
+      if (requestId === financeRangeRequests.current.daily) setDailyAepRevenueLoading(false);
     }
-  };
+  }, [dailyAepRevenueDays]);
 
-  const fetchWeeklyAepRevenue = async (weeks = weeklyAepRevenueWeeks) => {
+  const fetchWeeklyAepRevenue = useCallback(async (weeks = weeklyAepRevenueWeeks, quiet = false) => {
     const safeWeeks = Math.max(4, Math.min(52, Math.round(Number(weeks) || 12)));
-    setWeeklyAepRevenueLoading(true);
-    setWeeklyAepRevenueError(null);
+    const requestId = ++financeRangeRequests.current.weekly;
+    if (!quiet) setWeeklyAepRevenueLoading(true);
     try {
-      const res = await fetch(`/api/revenue/weekly?weeks=${safeWeeks}`);
+      const res = await fetch(`/api/revenue/weekly?weeks=${safeWeeks}`, { cache: "no-store", signal: AbortSignal.timeout(25000) });
       const data = await res.json();
-      if (!res.ok) { setWeeklyAepRevenueError(data.error || "Lỗi API doanh thu tuần"); return; }
+      if (requestId !== financeRangeRequests.current.weekly) return false;
+      if (!res.ok) { setWeeklyAepRevenueError(data.error || "Lỗi API doanh thu tuần"); return false; }
       setWeeklyAepRevenueData(Array.isArray(data) ? data : []);
+      setWeeklyAepRevenueError(null);
+      return true;
     } catch {
-      setWeeklyAepRevenueError("Không lấy được dữ liệu doanh thu AEP theo tuần");
+      if (requestId === financeRangeRequests.current.weekly) setWeeklyAepRevenueError("Không lấy được dữ liệu doanh thu AEP theo tuần");
+      return false;
     } finally {
-      setWeeklyAepRevenueLoading(false);
+      if (requestId === financeRangeRequests.current.weekly) setWeeklyAepRevenueLoading(false);
     }
-  };
+  }, [weeklyAepRevenueWeeks]);
 
-  const fetchAepRevenueForecast = async () => {
-    setAepRevenueForecastLoading(true);
-    setAepRevenueForecastError(null);
+  const fetchAepRevenueForecast = useCallback(async (quiet = false) => {
+    if (!quiet) setAepRevenueForecastLoading(true);
     try {
-      const res = await fetch("/api/revenue/forecast?lookbackDays=180");
+      const res = await fetch("/api/revenue/forecast?lookbackDays=180", { cache: "no-store", signal: AbortSignal.timeout(25000) });
       const data = await res.json();
-      if (!res.ok) { setAepRevenueForecastError(data.error || "Lỗi API dự đoán doanh thu"); return; }
+      if (!res.ok) { setAepRevenueForecastError(data.error || "Lỗi API dự đoán doanh thu"); return false; }
       setAepRevenueForecast(data);
+      setAepRevenueForecastError(null);
+      return true;
     } catch {
       setAepRevenueForecastError("Không lấy được dữ liệu dự đoán doanh thu AEP");
+      return false;
     } finally {
-      setAepRevenueForecastLoading(false);
+      if (!quiet) setAepRevenueForecastLoading(false);
     }
-  };
+  }, []);
 
-  const fetchHourlyAepRevenue = async (hours = hourlyAepRevenueHours) => {
+  const fetchHourlyAepRevenue = useCallback(async (hours = hourlyAepRevenueHours, quiet = false) => {
     const safeHours = Math.max(24, Math.min(24 * 31, Math.round(Number(hours) || 168)));
-    setHourlyAepRevenueLoading(true);
-    setHourlyAepRevenueError(null);
+    const requestId = ++financeRangeRequests.current.hourly;
+    if (!quiet) setHourlyAepRevenueLoading(true);
     try {
-      const res = await fetch(`/api/revenue/hourly?hours=${safeHours}`);
+      const res = await fetch(`/api/revenue/hourly?hours=${safeHours}`, { cache: "no-store", signal: AbortSignal.timeout(25000) });
       const data = await res.json();
-      if (!res.ok) { setHourlyAepRevenueError(data.error || "Lỗi API doanh thu theo giờ"); return; }
+      if (requestId !== financeRangeRequests.current.hourly) return false;
+      if (!res.ok) { setHourlyAepRevenueError(data.error || "Lỗi API doanh thu theo giờ"); return false; }
       setHourlyAepRevenueData(Array.isArray(data) ? data : []);
+      setHourlyAepRevenueError(null);
+      return true;
     } catch {
-      setHourlyAepRevenueError("Không lấy được dữ liệu doanh thu AEP theo giờ");
+      if (requestId === financeRangeRequests.current.hourly) setHourlyAepRevenueError("Không lấy được dữ liệu doanh thu AEP theo giờ");
+      return false;
     } finally {
-      setHourlyAepRevenueLoading(false);
+      if (requestId === financeRangeRequests.current.hourly) setHourlyAepRevenueLoading(false);
     }
-  };
+  }, [hourlyAepRevenueHours]);
 
-  const fetchIntradayAepRevenue = async () => {
-    setIntradayAepLoading(true);
-    setIntradayAepError(null);
+  const fetchIntradayAepRevenue = useCallback(async (quiet = false) => {
+    if (!quiet) setIntradayAepLoading(true);
     try {
-      const res = await fetch("/api/revenue/intraday");
+      const res = await fetch("/api/revenue/intraday", { cache: "no-store", signal: AbortSignal.timeout(25000) });
       const data = await res.json();
-      if (!res.ok) { setIntradayAepError(data.error || "Lỗi API intraday"); return; }
+      if (!res.ok) { setIntradayAepError(data.error || "Lỗi API intraday"); return false; }
       setIntradayAepData(data);
+      setIntradayAepError(null);
+      return true;
     } catch {
       setIntradayAepError("Không lấy được dữ liệu so sánh cùng giờ");
+      return false;
     } finally {
-      setIntradayAepLoading(false);
+      if (!quiet) setIntradayAepLoading(false);
     }
-  };
+  }, []);
 
 
   // ─── Director: Fetch Thu Chi data ──────────────────────
-  const fetchThuChi = async () => {
-    setThuChiLoading(true);
-    setThuChiError(null);
+  const fetchThuChi = useCallback(async (quiet = false) => {
+    if (!quiet) setThuChiLoading(true);
     try {
-      const res = await fetch("/api/finance");
+      const res = await fetch("/api/finance", { cache: "no-store", signal: AbortSignal.timeout(25000) });
       const data = await res.json();
-      if (!res.ok) { setThuChiError(data.error || "Lỗi kết nối"); return; }
+      if (!res.ok) { setThuChiError(data.error || "Lỗi kết nối"); return false; }
       setThuChiData(data);
+      setThuChiError(null);
+      return true;
     } catch {
       setThuChiError("Không kết nối được tới app thu chi");
+      return false;
     } finally {
-      setThuChiLoading(false);
+      if (!quiet) setThuChiLoading(false);
     }
-  };
+  }, []);
+
+  const fetchCassoStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/casso/status", { cache: "no-store", signal: AbortSignal.timeout(25000) });
+      if (!res.ok) throw new Error("Không kiểm tra được trạng thái đồng bộ Casso.");
+      setCassoSyncStatus(await res.json());
+      setCassoStatusError(null);
+    } catch {
+      setCassoStatusError("Chưa kiểm tra được trạng thái đồng bộ Casso. Số liệu có thể chưa đủ giao dịch.");
+    }
+  }, []);
+
+  const refreshFinance = useCallback((quiet = true) => {
+    if (financeRefreshInFlight.current) return financeRefreshInFlight.current;
+    setFinanceRefreshing(true);
+    const request = (async () => {
+      const statusRequest = fetchCassoStatus();
+      const results = await Promise.all([
+        fetchThuChi(quiet),
+        fetchRevenue(quiet),
+        fetchDailyAepRevenue(undefined, quiet),
+        fetchWeeklyAepRevenue(undefined, quiet),
+        fetchAepRevenueForecast(quiet),
+        fetchHourlyAepRevenue(undefined, quiet),
+        fetchIntradayAepRevenue(quiet),
+      ]);
+      setFinanceRefreshError(results.some((success) => !success));
+      if (results.every(Boolean)) setFinanceLastFetchedAt(new Date().toISOString());
+      await statusRequest;
+    })().finally(() => {
+      financeRefreshInFlight.current = null;
+      setFinanceRefreshing(false);
+    });
+    financeRefreshInFlight.current = request;
+    return request;
+  }, [fetchThuChi, fetchRevenue, fetchDailyAepRevenue, fetchWeeklyAepRevenue, fetchAepRevenueForecast, fetchHourlyAepRevenue, fetchIntradayAepRevenue, fetchCassoStatus]);
+
+  // Timers use the current chart ranges without restarting on every response.
+  const latestFinanceRefresh = useRef(refreshFinance);
+  useEffect(() => {
+    latestFinanceRefresh.current = refreshFinance;
+  }, [refreshFinance]);
+
+  useEffect(() => {
+    if (view !== "DIRECTOR" || directorTab !== "finance") return;
+    const refreshVisibleFinance = () => {
+      if (document.visibilityState !== "visible") return;
+      const quiet = financeInitialLoadStarted.current;
+      financeInitialLoadStarted.current = true;
+      void latestFinanceRefresh.current(quiet);
+    };
+    refreshVisibleFinance();
+    const timer = window.setInterval(refreshVisibleFinance, 30000);
+    window.addEventListener("focus", refreshVisibleFinance);
+    document.addEventListener("visibilitychange", refreshVisibleFinance);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshVisibleFinance);
+      document.removeEventListener("visibilitychange", refreshVisibleFinance);
+    };
+  }, [view, directorTab]);
 
   // ─── Employee: Claim Mini Job (multi-clip) ─────────────
   const handleMiniClaim = async () => {
@@ -3224,6 +3323,14 @@ export default function Home() {
     return sortYearMonthsCurrentFirst(monthSet); // tháng hiện tại trước, sau đó mới nhất trước
   }, [jobs]);
 
+  const cassoSyncWarning = cassoSyncStatus?.error
+    ? (cassoSyncStatus.httpStatus === 401 || /401|unauthoriz/i.test(cassoSyncStatus.error)
+      ? "Casso từ chối kết nối. Cần cấu hình Casso V3 để lấy bù doanh thu."
+      : `Đồng bộ Casso gặp lỗi. ${cassoSyncStatus.error}`)
+    : (cassoSyncStatus?.lastAttemptAt && !cassoSyncStatus.running && cassoSyncStatus.complete === false
+      ? "Lần đồng bộ Casso gần nhất chưa hoàn tất. Doanh thu có thể còn thiếu giao dịch."
+      : null);
+
   // ══════════════════════════════════════════════════════
   // LOGIN PAGE
   // ══════════════════════════════════════════════════════
@@ -3294,8 +3401,10 @@ export default function Home() {
               <span className="text-xs bg-blue-100 text-blue-700 font-medium px-2 py-0.5 rounded-full">Giám đốc</span>
             </div>
             <div className="flex items-center gap-1">
-              <button onClick={() => fetchAll()} className="p-2 text-gray-400 hover:text-blue-600 hover:bg-gray-100 rounded-lg transition-colors">
-                <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+              <button onClick={() => { void fetchAll(); void refreshFinance(); }} disabled={loading || financeRefreshing}
+                aria-label="Làm mới dữ liệu và tài chính"
+                className="p-2 text-gray-400 hover:text-blue-600 hover:bg-gray-100 rounded-lg transition-colors disabled:opacity-50">
+                <RefreshCw className={`w-4 h-4 ${loading || financeRefreshing ? "animate-spin" : ""}`} />
               </button>
               <button onClick={handleLogout} className="flex items-center gap-1.5 text-sm text-gray-500 hover:text-red-600 p-2 hover:bg-gray-100 rounded-lg transition-colors">
                 <LogOut className="w-4 h-4" />
@@ -5205,10 +5314,59 @@ export default function Home() {
                   )}
                 </div>
 
+                <div className="rounded-xl border border-gray-200 bg-white px-3 py-2 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="text-gray-500">
+                      <p>Tự cập nhật 30 giây khi mở tab Tài Chính</p>
+                      <p className="mt-0.5 text-[11px]">
+                        {financeLastFetchedAt ? `Tải màn hình gần nhất ${formatFinanceTimestamp(financeLastFetchedAt)} · giờ Việt Nam` : "Đang kiểm tra các nguồn dữ liệu"}
+                      </p>
+                    </div>
+                    <button onClick={() => { void refreshFinance(); }} disabled={financeRefreshing}
+                      className="shrink-0 flex items-center gap-1 text-blue-600 disabled:opacity-50">
+                      <RefreshCw className={`w-3.5 h-3.5 ${financeRefreshing ? "animate-spin" : ""}`} />
+                      {financeRefreshing ? "Đang tải" : "Cập nhật"}
+                    </button>
+                  </div>
+                  {financeRefreshError && (
+                    <p role="status" className="text-amber-700">Một số nguồn chưa cập nhật được. Màn hình đang giữ số liệu từ lần tải thành công gần nhất.</p>
+                  )}
+                  {(cassoSyncWarning || cassoStatusError) && (
+                    <p role="alert" className="flex items-start gap-1.5 text-amber-700">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>
+                        {cassoSyncWarning || cassoStatusError}
+                        {" "}Các ngày hiển thị 0 có thể đang thiếu dữ liệu trong thời gian gián đoạn.
+                      </span>
+                    </p>
+                  )}
+                  {cassoSyncStatus?.running && (
+                    <p role="status" className="text-blue-600">Đang đối soát Casso · đã đọc {cassoSyncStatus.fetched} giao dịch qua {cassoSyncStatus.pages} trang</p>
+                  )}
+                  {cassoSyncStatus?.latestBookingDate && (
+                    <p className="text-gray-500">Ngày có doanh thu Casso đã nhận gần nhất {formatFullDate(cassoSyncStatus.latestBookingDate)}</p>
+                  )}
+                  {cassoSyncStatus?.latestTransactionAt && (
+                    <p className="text-gray-500">Thời điểm giao dịch AEP mới nhất {formatFinanceTimestamp(cassoSyncStatus.latestTransactionAt)}</p>
+                  )}
+                  {cassoSyncStatus?.lastSuccessAt && (
+                    <p className="text-gray-500">
+                      Đồng bộ bù Casso thành công gần nhất {formatFinanceTimestamp(cassoSyncStatus.lastSuccessAt)}
+                      {cassoSyncStatus.lastCompleteRange && ` · đã đối soát ${formatFullDate(cassoSyncStatus.lastCompleteRange.fromDate)}–${formatFullDate(cassoSyncStatus.lastCompleteRange.toDate)}`}
+                    </p>
+                  )}
+                  {cassoSyncStatus?.lastWebhookAt && (
+                    <p className="text-gray-500">Webhook Casso gần nhất {formatFinanceTimestamp(cassoSyncStatus.lastWebhookAt)}</p>
+                  )}
+                  {cassoSyncStatus && !cassoSyncStatus.running && !cassoSyncStatus.lastSuccessAt && !cassoSyncWarning && !cassoStatusError && (
+                    <p className="text-amber-700">Chưa có lần đồng bộ bù Casso được xác nhận hoàn tất. Các ngày hiển thị 0 cần được đối soát với nguồn giao dịch.</p>
+                  )}
+                </div>
+
                 {thuChiError && (
                   <div className="flex items-center justify-between px-3 py-2 bg-red-50 rounded-xl border border-red-200">
                     <p className="text-xs text-red-500 flex items-center gap-1"><AlertCircle className="w-3.5 h-3.5" />{thuChiError}</p>
-                    <button onClick={fetchThuChi} disabled={thuChiLoading}
+                    <button onClick={() => fetchThuChi()} disabled={thuChiLoading}
                       className="text-xs text-blue-600 hover:underline flex items-center gap-1 disabled:opacity-50">
                       <RefreshCw className={`w-3 h-3 ${thuChiLoading ? "animate-spin" : ""}`} /> Tải lại
                     </button>
@@ -5226,7 +5384,7 @@ export default function Home() {
                 {!thuChiLoading && !revenueLoading && !thuChiData && !thuChiError && (
                   <div className="text-center py-8">
                     <p className="text-sm text-gray-400 mb-3">Chưa tải được dữ liệu từ app Thu Chi.</p>
-                    <button onClick={fetchThuChi}
+                    <button onClick={() => fetchThuChi()}
                       className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-xl transition-colors flex items-center gap-2 mx-auto">
                       <RefreshCw className="w-4 h-4" /> Tải dữ liệu
                     </button>
@@ -5238,7 +5396,7 @@ export default function Home() {
                   <div className="text-xs text-amber-600 px-1 space-y-1">
                     <p className="flex items-center gap-1.5">
                       <AlertCircle className="w-3.5 h-3.5 shrink-0" /> anhemphim.vn: {revenueError}
-                      <button onClick={fetchRevenue} className="underline ml-1">Thử lại</button>
+                      <button onClick={() => fetchRevenue()} className="underline ml-1">Thử lại</button>
                       {revenueDebug && (
                         <button
                           onClick={() => {
@@ -6271,7 +6429,7 @@ export default function Home() {
                             <div className="bg-white border border-gray-200 rounded-2xl p-4">
                               <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">So sánh cùng thứ cùng giờ</p>
                               <p className="text-xs text-orange-500">{intradayAepError}</p>
-                              <button onClick={fetchIntradayAepRevenue} className="mt-1 text-xs text-blue-600 underline">Thử lại</button>
+                              <button onClick={() => fetchIntradayAepRevenue()} className="mt-1 text-xs text-blue-600 underline">Thử lại</button>
                             </div>
                           );
                         }
@@ -6309,7 +6467,7 @@ export default function Home() {
                                 </svg>
                                 {weekdayName} · đến {cutoffTime}
                               </p>
-                              <button onClick={fetchIntradayAepRevenue} disabled={intradayAepLoading}
+                              <button onClick={() => fetchIntradayAepRevenue()} disabled={intradayAepLoading}
                                 className="text-[10px] text-gray-400 hover:text-gray-600 transition-colors disabled:opacity-40 flex items-center gap-1">
                                 <svg className={`w-3 h-3 ${intradayAepLoading ? "animate-spin" : ""}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                   <path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/>

@@ -8,7 +8,7 @@ export async function GET() {
     const res = await fetch("https://anhemphim.vn/api/revenue/monthly", {
       headers: { "Content-Type": "application/json" },
       signal: AbortSignal.timeout(8000),
-      next: { revalidate: 300 }, // cache 5 phút
+      cache: "no-store",
     });
 
     if (!res.ok) {
@@ -23,14 +23,14 @@ export async function GET() {
       };
       return NextResponse.json(
         { error: `API doanh thu trả về lỗi ${res.status}`, debug },
-        { status: 502 }
+        { status: 502, headers: { "Cache-Control": "no-store" } }
       );
     }
 
     const data = await res.json();
-    return NextResponse.json(data);
+    return NextResponse.json(data, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Lỗi không xác định";
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return NextResponse.json({ error: msg }, { status: 500, headers: { "Cache-Control": "no-store" } });
   }
 }

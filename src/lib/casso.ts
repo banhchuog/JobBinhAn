@@ -30,32 +30,55 @@ export function toNumber(value: unknown): number | null {
 
 export function toDateKey(value: unknown): string | null {
   if (typeof value !== "string" || !value.trim()) return null;
-  const direct = value.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
-  if (direct) return direct;
+  const trimmed = value.trim();
+  if (!validCalendarParts(trimmed)) return null;
+  if (/[T\s]\d{1,2}:\d{2}/.test(trimmed)) {
+    const timestamp = toIsoTimestamp(trimmed);
+    if (!timestamp) return null;
+    const vietnamTime = new Date(Date.parse(timestamp) + 7 * 60 * 60 * 1000);
+    return vietnamTime.toISOString().slice(0, 10);
+  }
 
-  const parsed = new Date(value);
+  const yearFirst = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (yearFirst) return `${yearFirst[1]}-${yearFirst[2].padStart(2, "0")}-${yearFirst[3].padStart(2, "0")}`;
+  const monthFirst = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (monthFirst) return `${monthFirst[3]}-${monthFirst[1].padStart(2, "0")}-${monthFirst[2].padStart(2, "0")}`;
+
+  const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) return null;
   return parsed.toISOString().slice(0, 10);
+}
+
+function validCalendarParts(value: string): boolean {
+  const yearFirst = value.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?=$|[T\s])/);
+  const monthFirst = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?=$|[T\s])/);
+  if (yearFirst || monthFirst) {
+    const year = Number(yearFirst?.[1] ?? monthFirst?.[3]);
+    const month = Number(yearFirst?.[2] ?? monthFirst?.[1]);
+    const day = Number(yearFirst?.[3] ?? monthFirst?.[2]);
+    const calendar = new Date(0);
+    calendar.setUTCFullYear(year, month - 1, day);
+    if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) {
+      return false;
+    }
+  }
+
+  const time = value.match(/[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  return !time || (Number(time[1]) <= 23 && Number(time[2]) <= 59 && Number(time[3] ?? 0) <= 59);
 }
 
 export function toIsoTimestamp(value: unknown): string | null {
   if (typeof value !== "string" || !value.trim()) return null;
   const trimmed = value.trim();
-  if (!/[T\s]\d{1,2}:\d{2}/.test(trimmed)) return null;
+  if (!/[T\s]\d{1,2}:\d{2}/.test(trimmed) || !validCalendarParts(trimmed)) return null;
 
   const localMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})[T\s](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/);
   if (localMatch) {
     const [, year, month, day, hour, minute, second = "0", millisecond = "0"] = localMatch;
-    const utcMs = Date.UTC(
-      Number(year),
-      Number(month) - 1,
-      Number(day),
-      Number(hour) - 7,
-      Number(minute),
-      Number(second),
-      Number(millisecond.padEnd(3, "0"))
-    );
-    return Number.isFinite(utcMs) ? new Date(utcMs).toISOString() : null;
+    const local = new Date(0);
+    local.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
+    local.setUTCHours(Number(hour), Number(minute), Number(second), Number(millisecond.padEnd(3, "0")));
+    return new Date(local.getTime() - 7 * 60 * 60 * 1000).toISOString();
   }
 
   const parsed = new Date(trimmed);
@@ -138,6 +161,7 @@ export function getIncomingAmount(tx: CassoPayloadObject): number | null {
 export function getTransactionDate(tx: CassoPayloadObject): string | null {
   return (
     toDateKey(tx.bookingDate) ??
+    toDateKey(tx.transactionDateTime) ??
     toDateKey(tx.transactionDate) ??
     toDateKey(tx.when) ??
     toDateKey(tx.createdAt) ??
@@ -147,6 +171,7 @@ export function getTransactionDate(tx: CassoPayloadObject): string | null {
 
 export function getTransactionTimestamp(tx: CassoPayloadObject): string | null {
   return (
+    toIsoTimestamp(tx.transactionDateTime) ??
     toIsoTimestamp(tx.transactionDate) ??
     toIsoTimestamp(tx.when) ??
     toIsoTimestamp(tx.createdAt) ??

@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { initSchema, upsertCassoTransactions } from "@/lib/db";
-import { getTransactions, normalizeCassoTransaction } from "@/lib/casso";
+import { initSchema, upsertCassoTransactions, upsertSetting } from "@/lib/db";
+import { getTransactions, normalizeCassoTransaction, isIncomingTransaction } from "@/lib/casso";
 
 type WebhookPayload = Record<string, unknown>;
 
@@ -123,7 +123,6 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    await initSchema();
     const rawBody = await req.text();
     const payload = rawBody ? JSON.parse(rawBody) : {};
 
@@ -137,7 +136,7 @@ export async function POST(req: NextRequest) {
 
     const payloadObject = payload && typeof payload === "object" ? (payload as WebhookPayload) : undefined;
     const providedSecrets = collectProvidedSecrets(req, payloadObject);
-    const matchedSecret = providedSecrets.find((candidate) => candidate.value === expectedSecret);
+    const matchedSecret = providedSecrets.find((candidate) => safeEqual(candidate.value, expectedSecret));
     const providedSignature = getProvidedSignature(req);
     const signatureCandidates = providedSignature ? buildSignatureCandidates(rawBody, expectedSecret, providedSignature.value) : [];
     const matchedSignature = providedSignature
@@ -167,18 +166,26 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const transactions = getTransactions(payload)
+    const rawTransactions = getTransactions(payload);
+    const transactions = rawTransactions
       .map(normalizeCassoTransaction)
       .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    const invalidIncoming = rawTransactions.filter((item) =>
+      isIncomingTransaction(item) && !normalizeCassoTransaction(item)
+    ).length;
 
-    if (transactions.length === 0) {
-      return NextResponse.json({ ok: true, saved: 0, message: "Không tìm thấy giao dịch hợp lệ trong payload" });
-    }
-
+    await initSchema();
     const saved = await upsertCassoTransactions(transactions);
     const aepMatched = transactions.filter((item) => item.isAep).length;
-
-    return NextResponse.json({ ok: true, saved, aepMatched });
+    await upsertSetting("casso_webhook_status", {
+      receivedAt: new Date().toISOString(), saved, aepMatched, invalidIncoming,
+    });
+    if (invalidIncoming > 0) {
+      // Ask Casso to retry malformed incoming data, instead of acknowledging it
+      // as saved. Valid records remain durable and replays are idempotent.
+      return NextResponse.json({ success: false, ok: false, saved, invalidIncoming }, { status: 422 });
+    }
+    return NextResponse.json({ success: true, ok: true, saved, aepMatched });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Lỗi không xác định";
     return NextResponse.json({ error: message }, { status: 500 });
