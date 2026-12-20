@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
-import { createJobs, initSchema } from "@/lib/db";
+import { createJobs, getEmployeeById, initSchema } from "@/lib/db";
+import { AssignmentInputError, createJobAssigner } from "@/lib/assign-new-job";
 import { Job } from "@/types";
 
 export async function POST(req: Request) {
@@ -18,6 +19,7 @@ export async function POST(req: Request) {
       jobType?: "standard" | "mini";
       jobCategory?: string;
       projectName?: string;
+      assigneeId?: string;
       workUnit?: "episode" | "day";
       episodeLabel?: string;
       dayLabel?: string;
@@ -34,7 +36,8 @@ export async function POST(req: Request) {
     const groupId = randomUUID();
     const now = new Date();
 
-    const created: Job[] = jobsInput.map((item) => ({
+    const assign = createJobAssigner(getEmployeeById);
+    const created: Job[] = await Promise.all(jobsInput.map((item) => assign({
       id: randomUUID(),
       title: item.title,
       description: item.description || "",
@@ -56,12 +59,15 @@ export async function POST(req: Request) {
       ...(item.expiresAt ? { expiresAt: item.expiresAt } : {}),
       ...(item.unitPrice !== undefined ? { unitPrice: Number(item.unitPrice) } : {}),
       ...(item.totalUnits !== undefined ? { totalUnits: Number(item.totalUnits) } : {}),
-    }));
+    }, item.assigneeId)));
 
     await createJobs(created);
 
     return NextResponse.json(created, { status: 201 });
-  } catch {
+  } catch (error) {
+    if (error instanceof AssignmentInputError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
     return NextResponse.json({ error: "Lỗi server" }, { status: 500 });
   }
 }

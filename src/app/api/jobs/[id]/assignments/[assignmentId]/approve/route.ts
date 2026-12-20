@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getJobById, updateJob, getEmployeeById, updateEmployee } from "@/lib/db";
+import { getJobById, saveJobChange } from "@/lib/db";
 
 export async function POST(
   req: Request,
@@ -31,12 +31,8 @@ export async function POST(
       assignments,
       status: allApproved ? ("COMPLETED" as const) : job.status,
     };
-    await updateJob(updatedJob);
-
-    // Credit salary to employee balance
-    const employee = await getEmployeeById(assignment.employeeId);
-    if (employee) {
-      await updateEmployee({ ...employee, balance: employee.balance + assignment.salaryEarned });
+    if (!await saveJobChange(job, updatedJob, assignment)) {
+      return NextResponse.json({ error: "Dữ liệu đã thay đổi. Vui lòng tải lại và kiểm tra." }, { status: 409 });
     }
 
     return NextResponse.json(updatedJob);

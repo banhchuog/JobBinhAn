@@ -10,15 +10,11 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@payos/node": "^2.0.5",
-    "casso": "^0.0.1",
     "lucide-react": "^0.575.0",
     "next": "16.1.6",
     "pg": "^8.19.0",
     "react": "19.2.3",
     "react-dom": "19.2.3",
-    "recharts": "^3.7.0",
-    "vietqr": "^1.1.9",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {

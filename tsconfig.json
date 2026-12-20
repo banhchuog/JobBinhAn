@@ -31,5 +31,5 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "scripts/**", "casso_sync.ts", "query_db.js"]
+  "exclude": ["node_modules", "scripts/**"]
 }

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getJobById, updateJob } from "@/lib/db";
+import { getJobById, saveJobChange } from "@/lib/db";
 
 export async function POST(
   req: Request,
@@ -16,6 +16,11 @@ export async function POST(
     const assignment = job.assignments.find((a) => a.id === assignmentId);
     if (!assignment || assignment.status !== "WORKING")
       return NextResponse.json({ error: "Phần việc không hợp lệ" }, { status: 400 });
+
+    if (job.jobType === "mini" && doneUnits !== undefined &&
+        (!Number.isSafeInteger(doneUnits) || doneUnits < 1 || doneUnits > (assignment.units ?? 1))) {
+      return NextResponse.json({ error: "Số clip hoàn thành không hợp lệ." }, { status: 400 });
+    }
 
     // Mini job + partial done: split assignment
     if (job.jobType === "mini" && doneUnits && doneUnits < (assignment.units ?? 1)) {
@@ -35,7 +40,9 @@ export async function POST(
       const assignments = job.assignments.map((a) => a.id === assignmentId ? updatedAssignment : a);
       assignments.push(pendingAssignment);
       const updatedJob = { ...job, assignments };
-      await updateJob(updatedJob);
+      if (!await saveJobChange(job, updatedJob)) {
+        return NextResponse.json({ error: "Dữ liệu đã thay đổi. Vui lòng tải lại và kiểm tra." }, { status: 409 });
+      }
       return NextResponse.json(updatedJob);
     }
 
@@ -46,7 +53,9 @@ export async function POST(
         : a
     );
     const updatedJob = { ...job, assignments };
-    await updateJob(updatedJob);
+    if (!await saveJobChange(job, updatedJob)) {
+      return NextResponse.json({ error: "Dữ liệu đã thay đổi. Vui lòng tải lại và kiểm tra." }, { status: 409 });
+    }
     return NextResponse.json(updatedJob);
   } catch {
     return NextResponse.json({ error: "Lỗi server" }, { status: 500 });

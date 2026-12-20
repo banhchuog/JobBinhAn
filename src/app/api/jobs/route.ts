@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
-import { getAllJobs, createJob, initSchema } from "@/lib/db";
+import { getAllJobs, createJob, getEmployeeById, initSchema } from "@/lib/db";
+import { AssignmentInputError, createJobAssigner } from "@/lib/assign-new-job";
 import { Job } from "@/types";
 
 export async function GET() {
@@ -18,7 +19,7 @@ export async function POST(req: Request) {
     await initSchema();
     const body = await req.json();
     const now = new Date();
-    const month = body.month || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const month = body.month || new Date(now.getTime() + 7 * 3600_000).toISOString().slice(0, 7);
     const totalSalary = Number(body.totalSalary);
     const jobType = body.jobType === "mini" ? "mini" : "standard";
     const workUnits = body.workUnits !== undefined ? Number(body.workUnits) : undefined;
@@ -46,9 +47,13 @@ export async function POST(req: Request) {
       ...(body.unitPrice ? { unitPrice: Number(body.unitPrice) } : {}),
       ...(body.totalUnits ? { totalUnits: Number(body.totalUnits) } : {}),
     };
-    const created = await createJob(job);
+    const assign = createJobAssigner(getEmployeeById);
+    const created = await createJob(await assign(job, body.assigneeId));
     return NextResponse.json(created, { status: 201 });
-  } catch {
+  } catch (error) {
+    if (error instanceof AssignmentInputError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
     return NextResponse.json({ error: "Không thể tạo job" }, { status: 500 });
   }
 }

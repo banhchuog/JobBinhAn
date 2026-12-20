@@ -1,81 +1,38 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Chợ Job Bình An
 
-## Getting Started
+Ứng dụng quản lý công việc theo dự án và tính lương theo tháng.
 
-First, run the development server:
+## Quy trình
 
-```bash
+1. Tạo công việc trong dự án, nhập đơn giá và khối lượng hoặc tổng tiền công. Có thể giao trực tiếp cho nhân viên hoặc mở việc để nhân viên nhận.
+2. Nhân viên thực hiện và gửi phần việc đã hoàn thành để duyệt.
+3. Người quản lý kiểm tra kết quả, duyệt hoặc trả lại phần việc cần sửa.
+4. Bảng lương tổng hợp các phần việc đã duyệt và các khoản nhập tay theo từng người. Phần việc chờ duyệt được theo dõi riêng.
+
+## Dữ liệu
+
+- Trên Railway, đặt `DATABASE_URL` trỏ tới PostgreSQL của ứng dụng. Khi khởi động, máy chủ chuẩn bị các bảng nhân viên, công việc, lương nhập tay và thiết lập.
+- Khi chạy thử trên máy và không đặt `DATABASE_URL`, các thay đổi được ghi vào `data/db.json`. Dùng dữ liệu mẫu khi thử nghiệm.
+- Hai thiết lập lương là `employment_status` và `payroll_contract_salaries`. Các thiết lập khác đã lưu trước đây vẫn nằm trong cơ sở dữ liệu.
+- Ứng dụng đã ngừng đồng bộ giao dịch, nhận webhook ngân hàng và tính dòng tiền. Các bảng giao dịch và báo cáo cũ được giữ nguyên. Nếu nhà cung cấp vẫn gửi webhook về địa chỉ cũ, có thể tắt cấu hình đó ở phía nhà cung cấp.
+
+## Chạy thử
+
+Dùng Node.js 22.18 trở lên và npm.
+
+```sh
+npm ci
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Mở [localhost:3000](http://localhost:3000).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Kiểm tra trước khi triển khai
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```sh
+npm test
+npx tsc --noEmit
+npm run build
+```
 
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
-
-
-## Revenue refresh and Casso recovery
-
-The Finance tab refreshes every 30 seconds while visible and immediately when the
-browser returns to the tab. Screen-fetch time is separate from Casso's last
-verified synchronization and latest received transaction time.
-
-The server accepts Casso webhooks at `/api/casso/webhook`. The existing
-`CASSO_WEBHOOK_SECRET` remains the webhook credential. For API recovery, configure
-`CASSO_APP_ID` and `CASSO_APP_SECRET` from Casso Open Platform, with the
-`flow:transaction:read` scope for the correct business. These credentials are
-server-only and must not use a `NEXT_PUBLIC_` prefix. A still-valid legacy
-`CASSO_API_KEY` is supported when neither V3 variable is configured.
-
-On production startup, the server begins a reconciliation and checks again five
-minutes after each run finishes. It scans the last 30 days on the first run and
-every 24 hours; intermediate runs overlap the last verified date by two days.
-After an outage, it reaches back to the last verified date, up to 365 days. It
-uses pages of 100, spaces provider requests by at least 31 seconds, and stores
-progress in PostgreSQL. The schedule does not depend on an open browser. If the
-process restarts mid-run, it replays the incomplete period safely by provider ID.
-
-`GET /api/casso/status` reports progress, source errors, the latest valid AEP
-transaction, and the last fully verified date range. An accepted sync request at
-`POST /api/casso/sync` (legacy GET also supported) returns **202 queued**, not a
-success claim. Optional `fromDate=YYYY-MM-DD&toDate=YYYY-MM-DD` requests a bounded
-recovery range. `saved` counts inserted **or updated** unique income records;
-it is not the number of newly recovered transactions. Only a complete page scan
-whose accepted transaction IDs and financial fields match PostgreSQL advances
-`lastSuccessAt`. Incoming malformed records keep the run incomplete. Outgoing
-records are counted as ignored because this import feeds income reporting.
-
-AEP classification keeps the existing incoming amounts: 65,000, 165,000, 270,000,
-and 420,000 VND. The source monthly aggregate and Casso daily/hourly reports use
-different data sources; their totals alone cannot establish full reconciliation.
-Date-only historical records remain date-only; recovery time is never substituted
-for bank transaction time.
-
-If Casso has paused the webhook during downtime, resume/replay its integration in
-Casso after restoring the receiver. The app cannot resume the provider's webhook
-configuration with transaction-read access alone.
-
-Validation: `npm test` (Node 22.18+ or Node 24), `npx tsc --noEmit`, `npm run build`.
-Use `CASSO_SYNC_DISABLED=true` only when deliberately disabling background recovery.
+Chạy bản đã biên dịch bằng `npm start`.

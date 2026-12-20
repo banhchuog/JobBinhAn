@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAllManualEntries, createManualEntry, initSchema } from "@/lib/db";
 import { ManualEntry } from "@/types";
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
     await initSchema();
     const entries = await getAllManualEntries();
-    return NextResponse.json(entries);
+    const employeeId = new URL(req.url).searchParams.get("employeeId");
+    return NextResponse.json(employeeId === null ? entries : entries.filter(entry => entry.empId === employeeId));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: message }, { status: 500 });

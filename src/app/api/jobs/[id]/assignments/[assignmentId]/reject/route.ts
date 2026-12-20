@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getJobById, updateJob } from "@/lib/db";
+import { getJobById, saveJobChange } from "@/lib/db";
 
 export async function POST(
   req: Request,
@@ -27,7 +27,9 @@ export async function POST(
     );
 
     const updatedJob = { ...job, assignments, status: "IN_PROGRESS" as const };
-    await updateJob(updatedJob);
+    if (!await saveJobChange(job, updatedJob)) {
+      return NextResponse.json({ error: "Dữ liệu đã thay đổi. Vui lòng tải lại và kiểm tra." }, { status: 409 });
+    }
 
     return NextResponse.json(updatedJob);
   } catch {

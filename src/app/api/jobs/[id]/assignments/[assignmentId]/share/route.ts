@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getJobById, updateJob } from "@/lib/db";
+import { getJobById, saveJobChange } from "@/lib/db";
 
 export async function POST(
   req: Request,
@@ -38,7 +38,9 @@ export async function POST(
             );
       const newStatus = updatedAssignments.length === 0 ? "OPEN" : "IN_PROGRESS";
       const updatedJob = { ...job, assignments: updatedAssignments, status: newStatus as typeof job.status };
-      await updateJob(updatedJob);
+      if (!await saveJobChange(job, updatedJob)) {
+        return NextResponse.json({ error: "Dữ liệu đã thay đổi. Vui lòng tải lại và kiểm tra." }, { status: 409 });
+      }
       return NextResponse.json(updatedJob);
     }
 
@@ -64,7 +66,9 @@ export async function POST(
     const newStatus = updatedAssignments.length === 0 ? "OPEN" : "IN_PROGRESS";
     const updatedJob = { ...job, assignments: updatedAssignments, status: newStatus as typeof job.status };
 
-    await updateJob(updatedJob);
+    if (!await saveJobChange(job, updatedJob)) {
+      return NextResponse.json({ error: "Dữ liệu đã thay đổi. Vui lòng tải lại và kiểm tra." }, { status: 409 });
+    }
     return NextResponse.json(updatedJob);
   } catch {
     return NextResponse.json({ error: "Không thể share job" }, { status: 500 });

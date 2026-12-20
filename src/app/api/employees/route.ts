@@ -2,10 +2,18 @@ import { NextResponse } from "next/server";
 import { getAllEmployees, createEmployee, initSchema } from "@/lib/db";
 import { Employee } from "@/types";
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
     await initSchema();
-    return NextResponse.json(await getAllEmployees());
+    const params = new URL(req.url).searchParams;
+    const employees = await getAllEmployees();
+    if (params.get("directory") === "1") {
+      return NextResponse.json(employees.filter(e => e.isActive !== false).map(({ id, name }) => ({ id, name })));
+    }
+    if (params.has("employeeId")) {
+      return NextResponse.json(employees.filter(e => e.id === params.get("employeeId")));
+    }
+    return NextResponse.json(employees);
   } catch {
     return NextResponse.json({ error: "Không thể đọc dữ liệu" }, { status: 500 });
   }
