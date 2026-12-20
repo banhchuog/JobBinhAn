@@ -10,6 +10,7 @@ import {
   Save, CheckCircle, Loader2, FileSpreadsheet, XCircle,
 } from "lucide-react";
 import AssignRemaining from "./AssignRemaining";
+import ProjectGrid from "./ProjectGrid";
 
 type View = "LOGIN" | "DIRECTOR" | "EMPLOYEE";
 
@@ -838,6 +839,10 @@ export default function Home() {
   const [jobSort, setJobSort] = useState<"newest" | "oldest">("newest");
   const [selectedJobIds, setSelectedJobIds] = useState<Set<string>>(new Set());
   const [jobProjectFilter, setJobProjectFilter] = useState("all");
+  // The grid, all jobs and jobs without a project are distinct views.
+  const [directorProject, setDirectorProject] = useState<string | null | undefined>(undefined);
+  const gridPosition = useRef<{ top: number; trigger: HTMLElement | null }>({ top: 0, trigger: null });
+  const projectHeading = useRef<HTMLHeadingElement>(null);
   const [jobCategoryFilter, setJobCategoryFilter] = useState("all");
   const [directorJobMonthFilter, setDirectorJobMonthFilter] = useState(RECENT_JOB_MONTH_FILTER);
   const [employeeJobMonthFilter, setEmployeeJobMonthFilter] = useState(RECENT_JOB_MONTH_FILTER);
@@ -845,6 +850,8 @@ export default function Home() {
 
   // ── Create mode: "none" | "postprod" | "mini" | "shooting" ──
   const [createMode, setCreateMode] = useState<"none" | "postprod" | "mini" | "shooting">("none");
+
+  const inProjectGrid = directorProject === undefined && createMode === "none";
 
   // mini (hậu kỳ mini)
   const [newJobUnitPrice, setNewJobUnitPrice] = useState("");
@@ -1001,11 +1008,15 @@ export default function Home() {
     0
   );
 
+  const projectJobs = useMemo(() => directorProject == null
+    ? jobs
+    : jobs.filter(job => (job.projectName?.trim() ?? "") === directorProject), [jobs, directorProject]);
+
   const shootingCalendarDays = useMemo(() => {
     const byDate = new Map<string, ShootingCalendarDay>();
     const scheduleJobsByGroup = new Map<string, Job[]>();
 
-    for (const job of jobs) {
+    for (const job of projectJobs) {
       const isScheduleJob = job.groupName?.includes("Lịch quay") || job.description?.includes("Lịch quay");
       const groupKey = job.groupId || job.groupName;
       if (!isScheduleJob || !groupKey) continue;
@@ -1014,7 +1025,7 @@ export default function Home() {
       scheduleJobsByGroup.set(groupKey, groupJobs);
     }
 
-    for (const job of jobs) {
+    for (const job of projectJobs) {
       const isScheduleJob = (job.groupName?.includes("Lịch quay") || job.description?.includes("Lịch quay")) && job.workUnit === "day";
       if (!isScheduleJob || !job.expiresAt) continue;
       const dateParts = getIsoDateParts(job.expiresAt.slice(0, 10));
@@ -1059,7 +1070,7 @@ export default function Home() {
         groupList: Array.from(day.groups).sort((left, right) => left.localeCompare(right, "vi")),
       }))
       .sort((left, right) => right.dateKey.localeCompare(left.dateKey));
-  }, [jobs]);
+  }, [projectJobs]);
 
   const filteredShootingCalendarDays = useMemo(
     () => shootingCalendarDays.filter((day) => matchesJobMonthFilter(day.ym, directorJobMonthFilter)),
@@ -1151,13 +1162,52 @@ export default function Home() {
     </div>
   );
 
-  function selectProject(name: string) {
-    setJobProjectFilter(name);
-    setDirectorJobMonthFilter(name === "all" ? RECENT_JOB_MONTH_FILTER : ALL_JOB_MONTH_FILTER);
+  function resetJobFilters() {
+    setDirectorJobMonthFilter(ALL_JOB_MONTH_FILTER);
     setJobCategoryFilter("all");
     setJobSearch("");
     setSelectedJobIds(new Set());
+  }
+
+  function focusProjectHeader() {
+    requestAnimationFrame(() => {
+      window.scrollTo(0, 0);
+      projectHeading.current?.focus({ preventScroll: true });
+    });
+  }
+
+  function selectProject(name: string | null) {
+    setDirectorProject(name);
+    resetJobFilters();
     setAssigneeId("");
+    focusProjectHeader();
+  }
+
+  function startProjectJob(project: string) {
+    resetShootingScheduleForm();
+    setNewJobProject(project);
+    setShootFilmName(project);
+    setAssigneeId("");
+    setCreateMode("postprod");
+    focusProjectHeader();
+  }
+
+  function returnToProjects() {
+    setDirectorProject(undefined);
+    setCreateMode("none");
+    resetJobFilters();
+    requestAnimationFrame(() => {
+      window.scrollTo(0, gridPosition.current.top);
+      gridPosition.current.trigger?.focus({ preventScroll: true });
+    });
+  }
+
+  function cancelProjectJob() {
+    if (directorProject === undefined) returnToProjects();
+    else {
+      setCreateMode("none");
+      focusProjectHeader();
+    }
   }
 
   const assigneeField = (
@@ -1253,7 +1303,10 @@ export default function Home() {
     setApprovingItem(null);
     setStaffingDayModal(null);
     setDateEditModal(null);
-    selectProject("all");
+    setDirectorProject(undefined);
+    setJobProjectFilter("all");
+    resetJobFilters();
+    gridPosition.current = { top: 0, trigger: null };
     setCurrentEmployee(null);
     localStorage.removeItem("savedEmployeeId");
     localStorage.removeItem("director_session");
@@ -1597,7 +1650,7 @@ export default function Home() {
         .filter((groupKey): groupKey is string => !!groupKey)
     );
 
-    return jobs.filter((job) => {
+    return projectJobs.filter((job) => {
       const isScheduleJob = job.groupName?.includes("Lịch quay") || job.description?.includes("Lịch quay");
       const groupKey = job.groupId || job.groupName;
       return !!isScheduleJob && !!groupKey && scheduleGroupKeys.has(groupKey);
@@ -2110,10 +2163,12 @@ export default function Home() {
   // DIRECTOR PAGE
   // ══════════════════════════════════════════════════════
   if (view === "DIRECTOR") {
+    const gridActive = directorTab === "jobs" && inProjectGrid;
+    const directorWidth = gridActive ? "max-w-7xl" : "max-w-5xl";
     return (
       <div className="min-h-screen bg-gray-50">
         <header className="bg-white shadow-sm border-b border-gray-200 sticky top-0 z-10">
-          <div className="max-w-5xl mx-auto px-4 py-3 flex justify-between items-center">
+          <div className={directorWidth + " mx-auto px-4 py-3 flex justify-between items-center"}>
             <div className="flex items-center gap-2 text-blue-600">
               <Briefcase className="w-5 h-5" />
               <h1 className="text-lg font-bold hidden sm:block">Chợ Job Bình An</h1>
@@ -2132,11 +2187,14 @@ export default function Home() {
             </div>
           </div>
           {/* Tabs */}
-          <div className="max-w-5xl mx-auto px-4 flex gap-1 pb-2 overflow-x-auto hide-scrollbar">
+          <div className={directorWidth + " mx-auto px-3 sm:px-4 flex gap-1 pb-2 overflow-x-auto hide-scrollbar"}>
             {(["jobs", "approvals", "salary", "employees"] as const).map((tab) => (
               <button
                 key={tab}
-                onClick={() => setDirectorTab(tab)}
+                onClick={() => {
+                  if (directorTab === "jobs" && tab === "jobs" && !inProjectGrid) returnToProjects();
+                  else setDirectorTab(tab);
+                }}
                 className={`shrink-0 flex-1 sm:flex-none px-3 py-1.5 rounded-md text-sm font-medium transition-colors relative ${directorTab === tab ? "bg-blue-600 text-white" : "text-gray-500 hover:bg-gray-100"}`}
               >
                 {tab === "jobs" && "Dự án"}
@@ -2157,47 +2215,45 @@ export default function Home() {
           </div>
         </header>
 
-        <main className="max-w-5xl mx-auto px-3 sm:px-4 py-4 sm:py-8 space-y-6 sm:space-y-8">
+        <main className={directorWidth + " mx-auto px-3 sm:px-4 py-4 sm:py-5 space-y-6"}>
           {loadWarning}
           {loading && jobs.length === 0 && !loadError && <LoadingBlock />}
           {!loadError && !(loading && jobs.length === 0) && <>
           {/* ── Jobs tab ── */}
           {directorTab === "jobs" && (
-            <div className="space-y-6">
-              <div className="bg-white p-5 sm:p-6 rounded-xl shadow-sm border border-gray-100">
-                <div className="flex items-end gap-3 flex-wrap">
-                  <label className="block min-w-0 flex-1 basis-44 text-sm font-semibold text-gray-800">
-                    Dự án
-                    <select
-                      className="mt-1.5 block w-full h-11 rounded-lg border border-gray-300 bg-white px-3 text-sm font-normal"
-                      value={jobProjectFilter} disabled={createMode !== "none"}
-                      onChange={e => selectProject(e.target.value)}
-                    >
-                      <option value="all">Tất cả dự án</option>
-                      {projectSuggestions.map(p => <option key={p} value={p}>{p}</option>)}
-                      {jobs.some(j => !j.projectName?.trim()) && <option value="">Chưa có dự án</option>}
-                    </select>
-                  </label>
+            <div>
+              <div hidden={!inProjectGrid} onClickCapture={event => {
+                const trigger = (event.target as Element).closest("button");
+                if (trigger) gridPosition.current = { top: window.scrollY, trigger };
+              }}>
+                <ProjectGrid jobs={jobs} onOpen={selectProject} onCreate={startProjectJob} />
+              </div>
+              {!inProjectGrid && (
+                <div className="mb-4 flex items-center gap-2 sm:gap-3">
+                  <button type="button" onClick={createMode === "none" ? returnToProjects : cancelProjectJob}
+                    aria-label={createMode === "none" || directorProject === undefined ? "Về lưới dự án" : "Quay lại công việc"}
+                    className="grid size-9 shrink-0 place-items-center rounded-lg border border-gray-200 bg-white text-gray-600 hover:bg-blue-50 hover:text-blue-700">
+                    <ChevronLeft className="size-5" />
+                  </button>
+                  <h2 ref={projectHeading} tabIndex={-1} className="min-w-0 flex-1 text-base sm:text-xl font-bold text-slate-900 [overflow-wrap:anywhere] outline-none">
+                    {createMode !== "none" ? "Giao việc" : directorProject === null ? "Tất cả công việc" : directorProject || "Chưa có dự án"}
+                  </h2>
                   {createMode === "none" ? (
-                    <button type="button" onClick={() => {
-                      const project = jobProjectFilter === "all" ? "" : jobProjectFilter;
-                      resetShootingScheduleForm();
-                      setNewJobProject(project);
-                      setShootFilmName(project);
-                      setAssigneeId("");
-                      setCreateMode("postprod");
-                    }} className="inline-flex items-center justify-center gap-2 h-11 rounded-lg px-4 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700">
-                      <PlusCircle className="h-4 w-4" /> Giao việc
+                    <button type="button" onClick={() => startProjectJob(directorProject ?? "")}
+                      className="inline-flex items-center gap-1.5 h-9 rounded-lg px-3 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700">
+                      <PlusCircle className="size-4" /> Giao việc
                     </button>
                   ) : (
-                    <button type="button" aria-label="Đóng biểu mẫu" className="p-3 rounded-lg bg-gray-100 hover:bg-gray-200" onClick={() => setCreateMode("none")}><X className="w-5 h-5" /></button>
+                    <button type="button" aria-label="Đóng biểu mẫu" className="p-2 rounded-lg hover:bg-gray-200" onClick={cancelProjectJob}><X className="size-5" /></button>
                   )}
                 </div>
+              )}
+              <div className={createMode !== "none" ? "bg-white p-4 sm:p-5 rounded-xl shadow-sm border border-gray-100" : ""}>
                 <datalist id="project-name-options">
                   {projectSuggestions.map(project => <option key={project} value={project} />)}
                 </datalist>
                 {createMode !== "none" && (
-                  <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 mt-5 mb-4">
+                  <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 mb-4">
                     {([["postprod", "Tập / ngày"], ["mini", "Theo clip"], ["shooting", "Lịch quay"]] as const).map(([mode, title]) => (
                       <button key={mode} type="button" aria-pressed={createMode === mode}
                         onClick={() => {
@@ -2362,7 +2418,7 @@ export default function Home() {
                     </div>
                     {assigneeField}
                     <div className="flex gap-2">
-                      <button type="button" onClick={() => setCreateMode("none")} className="px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-600 hover:bg-gray-50">Huỷ</button>
+                      <button type="button" onClick={cancelProjectJob} className="px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-600 hover:bg-gray-50">Huỷ</button>
                       <button type="submit" disabled={submitting} className="bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-6 py-2 rounded-lg font-medium transition-colors">
                         {submitting ? "Đang lưu..." : assigneeId ? "Tạo và giao việc" : "Đăng việc"}
                       </button>
@@ -2413,7 +2469,7 @@ export default function Home() {
                     </div>
                     {assigneeField}
                     <div className="flex gap-2">
-                      <button type="button" onClick={() => setCreateMode("none")} className="px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-600 hover:bg-gray-50">Huỷ</button>
+                      <button type="button" onClick={cancelProjectJob} className="px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-600 hover:bg-gray-50">Huỷ</button>
                       <button type="submit" disabled={submitting} className="bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white px-6 py-2 rounded-lg font-medium transition-colors">
                         {submitting ? "Đang lưu..." : assigneeId ? "Tạo và giao việc" : "Đăng việc"}
                       </button>
@@ -2668,7 +2724,7 @@ export default function Home() {
                     </div>
 
                     <div className="flex gap-2">
-                      <button type="button" onClick={() => { resetShootingScheduleForm(); setCreateMode("none"); }} className="px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-600 hover:bg-gray-50">Huỷ</button>
+                      <button type="button" onClick={cancelProjectJob} className="px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-600 hover:bg-gray-50">Huỷ</button>
                       <button
                         type="button"
                         disabled={submitting || !shootFilmName.trim() || shootDateCount === 0 || validShootScheduleItems.length === 0 || (hasShootEpisodeItems && shootEpisodeCount === 0)}
@@ -2681,9 +2737,12 @@ export default function Home() {
                 )}
               </div>
 
-              <details className="bg-white rounded-xl border border-gray-200 px-4 py-3">
+              {directorProject !== undefined && createMode === "none" && (
+              <>
+              {(directorProject === null || shootingCalendarDays.length > 0) && (
+              <details className="mb-4 bg-white rounded-xl border border-gray-200 px-4 py-3">
                 <summary className="cursor-pointer text-sm font-medium text-gray-700">
-                  Lịch quay các dự án · {filteredShootingCalendarDays.length} ngày
+                  {directorProject === null ? "Lịch quay các dự án" : "Lịch quay"} · {filteredShootingCalendarDays.length} ngày
                 </summary>
                 {filteredShootingCalendarDays.length === 0 ? (
                   <p className="text-sm text-gray-400">Không có ngày quay nào trong bộ lọc hiện tại.</p>
@@ -2737,14 +2796,15 @@ export default function Home() {
                   </div>
                 )}
               </details>
+              )}
 
               <div>
                 {/* ── Toolbar: search + sort ── */}
                 <div className="flex flex-wrap items-center gap-2 mb-3">
-                  <h2 className="text-lg font-semibold shrink-0">Công việc</h2>
+                  <h3 className="text-sm font-semibold shrink-0">{projectJobs.length} công việc</h3>
                   <div className="relative flex-1 min-w-[140px] max-w-xs">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                    <input type="text" value={jobSearch} onChange={(e) => setJobSearch(e.target.value)}
+                    <input type="text" value={jobSearch} onChange={(e) => { setJobSearch(e.target.value); setSelectedJobIds(new Set()); }}
                       className="w-full pl-9 pr-3 py-1.5 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none"
                       placeholder="Tìm công việc..." />
                     {jobSearch && <button onClick={() => setJobSearch("")} className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"><X className="w-3.5 h-3.5" /></button>}
@@ -2757,7 +2817,7 @@ export default function Home() {
                   </button>
                   <select
                     value={directorJobMonthFilter}
-                    onChange={(e) => setDirectorJobMonthFilter(e.target.value)}
+                    onChange={(e) => { setDirectorJobMonthFilter(e.target.value); setSelectedJobIds(new Set()); }}
                     className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-medium text-gray-600 bg-white hover:bg-gray-50 shrink-0"
                   >
                     <option value={RECENT_JOB_MONTH_FILTER}>2 tháng gần nhất</option>
@@ -2768,7 +2828,7 @@ export default function Home() {
                   </select>
                   <select
                     value={jobCategoryFilter}
-                    onChange={(e) => setJobCategoryFilter(e.target.value)}
+                    onChange={(e) => { setJobCategoryFilter(e.target.value); setSelectedJobIds(new Set()); }}
                     className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-medium text-gray-600 bg-white hover:bg-gray-50 shrink-0"
                   >
                     <option value="all">Tất cả loại job</option>
@@ -2776,15 +2836,15 @@ export default function Home() {
                       <option key={category} value={category}>{category}</option>
                     ))}
                   </select>
-                  {(jobProjectFilter !== "all" || jobCategoryFilter !== "all" || directorJobMonthFilter !== RECENT_JOB_MONTH_FILTER) && (
+                  {(jobSearch || jobCategoryFilter !== "all" || directorJobMonthFilter !== ALL_JOB_MONTH_FILTER) && (
                     <button
-                      onClick={() => selectProject("all")}
+                      onClick={resetJobFilters}
                       className="px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-medium text-gray-500 hover:bg-gray-50 shrink-0"
                     >
                       Xoá lọc
                     </button>
                   )}
-                  {uncategorizedStandardJobs.length > 0 && (
+                  {directorProject === null && uncategorizedStandardJobs.length > 0 && (
                   <button
                     onClick={handleAiReclassifyLegacyJobs}
                     disabled={jobAiReclassifying || uncategorizedStandardJobs.length === 0}
@@ -2827,7 +2887,7 @@ export default function Home() {
 
                 {loading ? <LoadingBlock /> : jobs.length === 0 ? <EmptyBlock text="Chưa có job nào." /> : (() => {
                   const normalizedSearch = jobSearch.trim().toLowerCase();
-                  const filtered = jobs
+                  const filtered = projectJobs
                     .filter((j) => {
                       if (!matchesJobFilterMonth(j, directorJobMonthFilter)) return false;
                       const haystack = [j.title, j.description, j.projectName, j.jobCategory, j.groupName, j.episodeLabel, j.dayLabel]
@@ -2835,7 +2895,6 @@ export default function Home() {
                         .join(" ")
                         .toLowerCase();
                       if (normalizedSearch && !haystack.includes(normalizedSearch)) return false;
-                      if (jobProjectFilter !== "all" && (j.projectName?.trim() || "") !== jobProjectFilter) return false;
                       if (jobCategoryFilter !== "all" && getJobCategoryLabel(j) !== jobCategoryFilter) return false;
                       return true;
                     })
@@ -2972,6 +3031,8 @@ export default function Home() {
                   );
                 })()}
               </div>
+              </>
+              )}
             </div>
           )}
 
